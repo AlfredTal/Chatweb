@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Random Chat</title>
+  <style>
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; background: #121212; color: #f1f1f1; display: flex; justify-content: center; height: 100vh; }
+
+    #login-screen { display: flex; flex-direction: column; justify-content: center; align-items: center; width: 100%; padding: 20px; }
+    #login-screen input { padding: 12px; width: 260px; border-radius: 8px; border: 1px solid #333; background: #1e1e1e; color: white; font-size: 16px; margin-bottom: 12px; }
+    #login-screen button { padding: 12px 24px; border-radius: 8px; border: none; background: #2563eb; color: white; font-size: 16px; font-weight: bold; cursor: pointer; }
+
+    #app-screen { display: none; width: 100%; max-width: 900px; height: 100vh; border-left: 1px solid #2a2a2a; border-right: 1px solid #2a2a2a; }
+
+    #sidebar { width: 260px; background: #181818; border-right: 1px solid #2a2a2a; display: flex; flex-direction: column; }
+    #sidebar-header { padding: 16px; border-bottom: 1px solid #2a2a2a; font-weight: bold; }
+    #user-list { flex: 1; overflow-y: auto; }
+    .user-item { padding: 14px 16px; border-bottom: 1px solid #222; cursor: pointer; display: flex; align-items: center; gap: 10px; }
+    .user-item:hover, .user-item.active { background: #2563eb33; }
+    .dot { width: 10px; height: 10px; background: #22c55e; border-radius: 50%; }
+
+    #chat-area { flex: 1; display: flex; flex-direction: column; background: #121212; }
+    #chat-header { padding: 16px; border-bottom: 1px solid #2a2a2a; font-weight: bold; background: #181818; }
+    #messages { flex: 1; padding: 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; }
+    .msg { max-width: 75%; padding: 10px 14px; border-radius: 12px; word-wrap: break-word; font-size: 15px; }
+    .msg.me { align-self: flex-end; background: #2563eb; color: white; }
+    .msg.them { align-self: flex-start; background: #262626; color: #f1f1f1; }
+    .msg img, .msg video { max-width: 100%; max-height: 260px; border-radius: 8px; margin-top: 4px; display: block; }
+
+    #input-bar { display: flex; padding: 12px; gap: 8px; border-top: 1px solid #2a2a2a; background: #181818; align-items: center; }
+    #msg-input { flex: 1; padding: 10px 14px; border-radius: 20px; border: 1px solid #333; background: #222; color: white; font-size: 15px; }
+    .btn { padding: 10px 16px; border-radius: 20px; border: none; background: #2563eb; color: white; font-weight: bold; cursor: pointer; }
+    .btn-media { background: #333; padding: 10px 14px; }
+
+    @media (max-width: 650px) {
+      #app-screen { flex-direction: column; }
+      #sidebar { width: 100%; height: 160px; border-right: none; border-bottom: 1px solid #2a2a2a; }
+    }
+  </style>
+</head>
+<body>
+
+  <div id="login-screen">
+    <h2>Enter a Display Name</h2>
+    <input type="text" id="username-input" placeholder="e.g. GhostRider99" maxlength="20" />
+    <button onclick="joinChat()">Join Online</button>
+  </div>
+
+  <div id="app-screen">
+    <div id="sidebar">
+      <div id="sidebar-header">Online Users</div>
+      <div id="user-list"></div>
+    </div>
+    <div id="chat-area">
+      <div id="chat-header">Select an online user to start chatting</div>
+      <div id="messages"></div>
+      <div id="input-bar" style="display:none;">
+        <input type="file" id="media-input" accept="image/*,video/*" style="display:none;" onchange="sendMedia(event)" />
+        <button class="btn btn-media" onclick="document.getElementById('media-input').click()">📎</button>
+        <input type="text" id="msg-input" placeholder="Type a message..." onkeypress="if(event.key==='Enter') sendMessage()" />
+        <button class="btn" onclick="sendMessage()">Send</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Firebase + PeerJS (No extra accounts needed) -->
+  <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-database-compat.js"></script>
+  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+
+  <script>
+    const firebaseConfig = {
+      apiKey: "AIzaSyCcsvzbcxTC8kc8dqszByuYu6BLkl00VFs",
+      authDomain: "test-chat-c2ccc.firebaseapp.com",
+      databaseURL: "https://test-chat-c2ccc-default-rtdb.firebaseio.com",
+      projectId: "test-chat-c2ccc",
+      storageBucket: "test-chat-c2ccc.firebasestorage.app",
+      messagingSenderId: "607976706824",
+      appId: "1:607976706824:web:e5116a3636ccc0ca0a52bd",
+      measurementId: "G-H31VZ3439H"
+    };
+
+    firebase.initializeApp(firebaseConfig);
+    const db = firebase.database();
+
+    const myId = "user_" + Math.random().toString(36).substring(2, 10);
+    let myName = "";
+    let selectedUser = null;
+    let currentChatRef = null;
+    let peer = null;
+
+    function joinChat() {
+      const input = document.getElementById("username-input").value.trim();
+      if (!input) return alert("Please enter a name.");
+      myName = input;
+
+      document.getElementById("login-screen").style.display = "none";
+      document.getElementById("app-screen").style.display = "flex";
+
+      // Start PeerJS for direct photo/video transfers
+      peer = new Peer(myId);
+      peer.on("connection", (conn) => {
+        conn.on("data", (data) => {
+          if (data.senderId === selectedUser?.id) {
+            const blob = new Blob([data.file], { type: data.mimeType });
+            const url = URL.createObjectURL(blob);
+            renderMessage({
+              senderId: data.senderId,
+              mediaUrl: url,
+              mediaType: data.mimeType.startsWith("video") ? "video" : "image"
+            });
+          }
+        });
+      });
+
+      // Register online presence in Firebase
+      const myPresenceRef = db.ref("online_users/" + myId);
+      myPresenceRef.set({ id: myId, name: myName });
+      myPresenceRef.onDisconnect().remove();
+
+      listenForOnlineUsers();
+    }
+
+    function listenForOnlineUsers() {
+      db.ref("online_users").on("value", (snapshot) => {
+        const listEl = document.getElementById("user-list");
+        listEl.innerHTML = "";
+        const users = snapshot.val() || {};
+
+        Object.values(users).forEach((user) => {
+          if (user.id === myId) return;
+          const div = document.createElement("div");
+          div.className = "user-item" + (selectedUser?.id === user.id ? " active" : "");
+          div.innerHTML = `<span class="dot"></span> <span>${escapeHtml(user.name)}</span>`;
+          div.onclick = () => openChat(user);
+          listEl.appendChild(div);
+        });
+      });
+    }
+
+    function getRoomId(id1, id2) {
+      return [id1, id2].sort().join("_");
+    }
+
+    function openChat(user) {
+      selectedUser = user;
+      document.getElementById("chat-header").innerText = "Chatting with " + user.name;
+      document.getElementById("input-bar").style.display = "flex";
+      const messagesEl = document.getElementById("messages");
+      messagesEl.innerHTML = "";
+
+      if (currentChatRef) currentChatRef.off();
+
+      const roomId = getRoomId(myId, user.id);
+      currentChatRef = db.ref("chats/" + roomId);
+
+      currentChatRef.on("child_added", (snapshot) => {
+        renderMessage(snapshot.val());
+      });
+    }
+
+    function sendMessage() {
+      if (!selectedUser) return;
+      const input = document.getElementById("msg-input");
+      const text = input.value.trim();
+      if (!text) return;
+
+      const roomId = getRoomId(myId, selectedUser.id);
+      db.ref("chats/" + roomId).push({
+        senderId: myId,
+        senderName: myName,
+        text: text,
+        timestamp: Date.now()
+      });
+
+      input.value = "";
+    }
+
+    async function sendMedia(event) {
+      const file = event.target.files[0];
+      if (!file || !selectedUser) return;
+
+      const header = document.getElementById("chat-header");
+      const oldTitle = header.innerText;
+      header.innerText = "Sending media...";
+
+      try {
+        const buffer = await file.arrayBuffer();
+        const conn = peer.connect(selectedUser.id);
+        conn.on("open", () => {
+          conn.send({
+            senderId: myId,
+            file: buffer,
+            mimeType: file.type
+          });
+          const localUrl = URL.createObjectURL(file);
+          renderMessage({
+            senderId: myId,
+            mediaUrl: localUrl,
+            mediaType: file.type.startsWith("video") ? "video" : "image"
+          });
+          header.innerText = oldTitle;
+        });
+      } catch (e) {
+        alert("Could not send media.");
+        header.innerText = oldTitle;
+      } finally {
+        event.target.value = "";
+      }
+    }
+
+    function renderMessage(msg) {
+      const messagesEl = document.getElementById("messages");
+      const div = document.createElement("div");
+      div.className = "msg " + (msg.senderId === myId ? "me" : "them");
+
+      let content = "";
+      if (msg.text) content += `<div>${escapeHtml(msg.text)}</div>`;
+      if (msg.mediaUrl) {
+        if (msg.mediaType === "video") {
+          content += `<video src="${msg.mediaUrl}" controls></video>`;
+        } else {
+          content += `<img src="${msg.mediaUrl}" alt="shared image" />`;
+        }
+      }
+
+      div.innerHTML = content;
+      messagesEl.appendChild(div);
+      messagesEl.scrollTop = messagesEl.scrollHeight;
+    }
+
+    function escapeHtml(str) {
+      return str.replace(/[&<>"']/g, m => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[m]));
+    }
+  </script>
+</body>
+</html>
